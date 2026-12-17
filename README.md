@@ -26,11 +26,43 @@ For NTU-RGB+D and PKU-MMD data download and preprocessing, please refer to the
 Run the main training file from the project root:
 
 ```bash
+mkdir -p output/log output/model
 python main.py
 ```
 
 The default configuration is defined in `config.py`. Training checkpoints and logs are saved under `output/`.
 To run another dataset or split, change `dataset` and `split` in `config.py` before training.
+
+## Held-out class validation
+
+This CauASD experiment selects checkpoints on held-out classes from each split's
+original seen classes. Prepare the split from the processed data and run the
+validation track from the project root. For the default NTU-60 split 1:
+
+```bash
+python experiments/held_out_validation/make_pseudo_val.py --split 1
+python main.py with track=independent_val
+```
+
+Use `dataset=ntu60` for splits 1–3, `dataset=ntu120` for splits 4–6, and
+`dataset=pku` for splits 7–9. For example, for NTU-120 split 4:
+
+```bash
+python experiments/held_out_validation/make_pseudo_val.py --split 4
+python main.py with track=independent_val dataset=ntu120 split=4
+```
+
+The script uses fixed validation class IDs and writes the prepared data and
+`split_info.json` under `data/zeroshot/<dataset>/split_<split>_pseudo_val/`.
+Set the training hyperparameters for your run in `config.py` or pass Sacred
+overrides on the command line.
+
+The training track selects the checkpoint with the highest validation accuracy
+and keeps the earliest epoch on ties. It then evaluates that checkpoint on the
+original unseen test set using cosine similarity to the candidate class text
+embeddings. Use `test_at_best_val_pct` in `summary.json` as the test result.
+The summary, epoch history, and `best_by_val.pt` are saved under
+`output/independent_val/<dataset>/split_<split>/<run_id>/`.
 
 ## Other experiments
 

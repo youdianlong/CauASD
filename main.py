@@ -1,4 +1,9 @@
 # -*- coding: utf-8 -*-
+import csv
+import json
+from datetime import datetime
+from pathlib import Path
+
 from config import *
 from dataset import DataSet
 from logger import Log
@@ -454,6 +459,140 @@ class Processor:
                 self.best_aug_epoch = epoch
             self.test_aug_acc = aug_acc
 
+    @torch.no_grad()
+    def independent_accuracy(self, loader, candidate_classes):
+        """Compute sample-weighted accuracy against the given text prototypes."""
+        self.encoder.eval()
+        self.adapter.eval()
+        device = self.full_language.device
+        candidates = torch.as_tensor(candidate_classes, dtype=torch.long, device=device)
+        text = F.normalize(self.full_language[candidates], dim=1)
+        correct = 0
+        total = 0
+        for data, labels in loader:
+            data = data.to(device=device, dtype=torch.float32)
+            labels = labels.to(device=device, dtype=torch.long).reshape(-1)
+            features = F.normalize(self.adapter(self.encoder(data)), dim=1)
+            predicted = candidates[(features @ text.T).argmax(dim=1)]
+            correct += int(predicted.eq(labels).sum().item())
+            total += labels.numel()
+        return 100.0 * correct / total
+
+    @ex.capture
+    def run_independent_validation(self, dataset, split, unseen_label, epoch_num,
+                                   independent_split_dir, independent_test_dir,
+                                   independent_output_dir, fix_encoder, finetune):
+        from experiments.held_out_validation.make_pseudo_val import SPLITS
+
+        if epoch_num < 1:
+            raise ValueError("epoch_num must be positive")
+        if fix_encoder or finetune:
+            raise ValueError("The held-out experiment requires training from scratch")
+
+        split_number = int(split)
+        expected_dataset, class_count, test_classes, val_classes = SPLITS[split_number]
+        if dataset != expected_dataset or set(unseen_label) != set(test_classes):
+            raise ValueError("The requested dataset and unseen classes do not match the split")
+
+        prepared = Path(independent_split_dir)
+        original = Path(independent_test_dir)
+        manifest_path = prepared / "split_info.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(
+                f"Missing {manifest_path}. Run make_pseudo_val.py --split {split_number} first."
+            )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        train_classes = set(range(class_count)) - set(val_classes) - set(test_classes)
+        if (
+            manifest["dataset"] != dataset
+            or manifest["split"] != split_number
+            or set(manifest["train_classes"]) != train_classes
+            or set(manifest["validation_classes"]) != set(val_classes)
+            or set(manifest["final_test_classes"]) != set(test_classes)
+        ):
+            raise ValueError(f"The class partitions in {manifest_path} do not match the requested split")
+
+        test_data_path = original / "unseen_data.npy"
+        test_label_path = original / "unseen_label.npy"
+        for path in (test_data_path, test_label_path):
+            if not path.is_file():
+                raise FileNotFoundError(path)
+
+        def check_split(name, data, classes):
+            labels = data.label
+            if labels.shape not in ((len(data.data),), (len(data.data), 1)):
+                raise ValueError(f"Expected one {name} label per sample")
+            if set(np.unique(labels).tolist()) != classes:
+                raise ValueError(f"The {name} labels do not match the class partition")
+
+        def eval_loader(data):
+            # Keep evaluation separate from the random generator used for training.
+            return torch.utils.data.DataLoader(
+                data, batch_size=64, shuffle=False, num_workers=4,
+                generator=torch.Generator().manual_seed(0),
+            )
+
+        self.load_data(
+            train_list=str(prepared / "train_data.npy"),
+            train_label=str(prepared / "train_label.npy"),
+            test_list=str(prepared / "val_data.npy"),
+            test_label=str(prepared / "val_label.npy"),
+        )
+        check_split("training", self.dataset["train"], train_classes)
+        check_split("validation", self.dataset["test"], set(val_classes))
+        if not len(self.data_loader["train"]):
+            raise ValueError("Batch size exceeds the number of training samples")
+
+        self.load_model()
+        self.load_optim()
+        validation_loader = eval_loader(self.dataset["test"])
+        output = Path(independent_output_dir) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        output.mkdir(parents=True, exist_ok=False)
+        best_path = output / "best_by_val.pt"
+        pending_path = output / "best_by_val.pt.tmp"
+        print(f"CauASD | {dataset} split {split_number} | Validation classes: {val_classes}")
+        print(f"Outputs: {output}", flush=True)
+
+        best_val_acc = -1.0
+        best_val_epoch = None
+        with (output / "history.csv").open("w", encoding="utf-8", newline="") as handle:
+            history = csv.writer(handle)
+            history.writerow(["epoch", "train_loss", "val_acc_pct"])
+            for epoch in range(epoch_num):
+                self.train_epoch(epoch)
+                val_acc = self.independent_accuracy(validation_loader, val_classes)
+                if val_acc > best_val_acc:
+                    self.save_model(save_path=str(pending_path))
+                    pending_path.replace(best_path)
+                    best_val_acc = val_acc
+                    best_val_epoch = epoch + 1
+                history.writerow([epoch + 1, self.dim_loss, val_acc])
+                handle.flush()
+                print(f"Epoch {epoch + 1:02d}/{epoch_num} | Train loss {self.dim_loss:.5f} | "
+                      f"Val acc {val_acc:.2f}% | Best val {best_val_acc:.2f}% @ {best_val_epoch}",
+                      flush=True)
+
+        checkpoint = torch.load(best_path, map_location=self.full_language.device)
+        self.encoder.load_state_dict(checkpoint["encoder"])
+        self.adapter.load_state_dict(checkpoint["adapter"])
+        test_data = DataSet(str(test_data_path), str(test_label_path))
+        check_split("test", test_data, set(test_classes))
+        test_acc = self.independent_accuracy(eval_loader(test_data), test_classes)
+        summary = {
+            "dataset": dataset,
+            "split": split_number,
+            "epochs": epoch_num,
+            "selection_rule": "highest validation accuracy, earliest epoch on ties",
+            "best_val_epoch": best_val_epoch,
+            "best_val_acc_pct": best_val_acc,
+            "test_at_best_val_pct": test_acc,
+            "checkpoint": best_path.name,
+        }
+        (output / "summary.json").write_text(
+            json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+        )
+        print(f"Reportable test (epoch {best_val_epoch}): {test_acc:.2f}%", flush=True)
+
     def initialize(self):
         self.load_data()
         self.load_model()
@@ -804,6 +943,9 @@ class SotaProcessor:
 # %%
 @ex.automain
 def main(track):
+    if track == "independent_val":
+        Processor().run_independent_validation()
+        return
     if "sota" in track:
         p = SotaProcessor()
     elif "main" in track:

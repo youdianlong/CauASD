@@ -20,6 +20,9 @@ def my_config():
     lambda_speed = 0.4  # coefficient of the speed-adversarial loss, 0.4 for ntu60, 0.5 for ntu120 and pku
     m = 1
     DA = True 
+    fix_encoder = False
+    finetune = False
+    weight_path = f'./module/gcn/model/split_{split}.pt'
     support_factor = 0.9# 0.9 for ntu60, 0.4 for ntu120, 1.0 for pku
     # Training loss weights and gradient-reversal strength.
     log_path = './output/log/split_{}_{}_DA_des_support_factor{}_lr{}.log'.format(split,loss_type,support_factor,lr)
@@ -48,17 +51,21 @@ def my_config():
     split_7 = [1, 9, 20, 34, 50]
     split_8 = [3, 14, 29, 31, 49]
     split_9 = [2, 15, 39, 41, 43]
-    unseen_label = eval('split_'+split)
+    unseen_label = eval(f'split_{split}')
     visual_size = 256
     language_size = 768
     max_frame = 50
     language_path = "./data/language/"+dataset+"_des_embeddings.npy" # des best
-    train_list = "./data/zeroshot/"+dataset+"/split_"+split+"/seen_train_data.npy"
-    train_label = "./data/zeroshot/"+dataset+"/split_"+split+"/seen_train_label.npy"
-    test_list = "./data/zeroshot/"+dataset+"/split_"+split+"/unseen_data.npy"
-    test_label = "./data/zeroshot/"+dataset+"/split_"+split+"/unseen_label.npy"
+    train_list = f"./data/zeroshot/{dataset}/split_{split}/seen_train_data.npy"
+    train_label = f"./data/zeroshot/{dataset}/split_{split}/seen_train_label.npy"
+    test_list = f"./data/zeroshot/{dataset}/split_{split}/unseen_data.npy"
+    test_label = f"./data/zeroshot/{dataset}/split_{split}/unseen_label.npy"
     #seen_test_data = "./data/zeroshot/"+dataset+"/split_"+split+"/seen_test_data.npy"
     #seen_test_label = "./data/zeroshot/"+dataset+"/split_"+split+"/seen_test_label.npy"
+    independent_data_root = "./data/zeroshot"
+    independent_split_dir = os.path.join(independent_data_root, dataset, f"split_{split}_pseudo_val")
+    independent_test_dir = os.path.join(independent_data_root, dataset, f"split_{split}")
+    independent_output_dir = os.path.join("./output/independent_val", dataset, f"split_{split}")
     ############################ sota compare ############################
     sota_split = "5" # 5 or 12 or 10 or 24
     model_choice_for_sota = 'shift-gcn' # shift-gcn or st-gcn

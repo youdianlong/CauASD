@@ -58,6 +58,12 @@ recognition test or a guarantee for every transformed sample. At extreme
 factors, partial trajectory coverage or endpoint repetition can limit the
 available identity cues. Unconfirmed cases are reported, not relabeled.
 
+Blinded action recognition
+--------------------------
+See blinded_recognition/README.md for the separate transformed-only audit at
+s_f = 2.0 and the anonymized responses. The results above remain the paired
+identity-confirmation results.
+
 Generation scripts
 ------------------
 generate_label_identity_audit.py       NTU-60
